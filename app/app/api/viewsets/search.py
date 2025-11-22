@@ -1,98 +1,96 @@
+from rest_framework.views import APIView
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework import status
+from django.db.models import Q
+
 from app.models.user import User
 from app.models.contact import Contact
-from django.db.models import Q, Value
-from app.serializers import output
-from rest_framework.views import APIView
-from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from app.models.scam import ScamRecord
+from app.serializers.output.search import (
+    SearchOutputSerializer,
+    SearchDetailsUserOutputSerializer
+)
+from app.serializers.output.contact import ContactOutputSerializer
 
-def get_query_type(query):
-    query_type_map = {
-        'phone_number': lambda q: q[0].isdigit(),
-        'name': lambda q: not q[0].isdigit()
-    }
-    try:
-        for query_type, condition in query_type_map.items():
-            if condition(query):
-                return query_type
-    except Exception:
-        return None
+
+# Normalize phone number (handles +91, spaces, hyphens)
+def normalize_phone(value: str):
+    digits = ''.join(filter(str.isdigit, value))
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def is_phone_query(q: str):
+    return q and q[0].isdigit()
 
 
 class SearchView(APIView):
-    permission_classems = (IsAuthenticated,)
-    authentication_classes = (JWTAuthentication,)
-    output_serializer_class = output.SearchOutputSerializer
+    permission_classes = (IsAuthenticated,)
 
     def get(self, request):
-        query = request.query_params.get('q', None)
-        results = []
-
-        search_type = get_query_type(query)
+        query = request.query_params.get("q", "").strip()
 
         if not query:
-            return Response({'error': 'Search query is required.'}, status=400)
-        
-        if search_type == 'phone_number':
-            user_exact_matches = User.objects.filter(phone_number=query)
+            return Response({"error": "Search query is required."}, status=400)
 
-            if user_exact_matches.exists():
-                results = user_exact_matches
-            
+        results = []
+
+        # ---------------------------------------
+        # PHONE NUMBER SEARCH
+        # ---------------------------------------
+        if is_phone_query(query):
+            phone = normalize_phone(query)
+
+            # Exact match in Users
+            users = User.objects.filter(phone_number=phone)
+            if users.exists():
+                results = list(users)
+
             else:
-                contact_exact_matches = Contact.objects.filter(phone_number=query)
-                if contact_exact_matches.exists():
-                    results = contact_exact_matches
+                # Exact match in Contacts
+                contacts = Contact.objects.filter(phone_number=phone)
+                results = list(contacts)
 
-        elif search_type == 'full_name':
-            user_starts_with = User.objects.filter(
-                Q(first_name__istartswith=query) | Q(last_name__istartswith=query)
-            )
-            user_contains = User.objects.filter(
-                Q(first_name__icontains=query) | Q(last_name__icontains=query)
-            ).exclude(
-                Q(first_name__istartswith=query) | Q(last_name__istartswith=query)
-            )
-
-
-            contact_starts_with = Contact.objects.filter(
-                Q(first_name__istartswith=query) | Q(last_name__istartswith=query)
-            )
-            contact_contains = Contact.objects.filter(
-                Q(first_name__icontains=query) | Q(last_name__icontains=query)
-            ).exclude(
-                Q(first_name__istartswith=query) | Q(last_name__istartswith=query)
+        # ---------------------------------------
+        # NAME / TEXT SEARCH
+        # ---------------------------------------
+        else:
+            user_matches = User.objects.filter(
+                Q(first_name__icontains=query) |
+                Q(last_name__icontains=query)
             )
 
-            results = list(user_starts_with) + list(contact_starts_with) + list(user_contains) + list(contact_contains)
+            # your Contact model has only "name"
+            contact_matches = Contact.objects.filter(
+                name__icontains=query
+            )
 
-        
-        if isinstance(query, str) and query.strip() == '' and not results:
-            results = list(User.objects.all()[:1])
+            results = list(user_matches) + list(contact_matches)
 
-        output_serializer = self.output_serializer_class(results, many=True)
+        serializer = SearchOutputSerializer(results, many=True)
+        return Response(serializer.data, status=200)
 
-        return Response(output_serializer.data)
-
-        
 
 class SearchDetailsView(APIView):
     permission_classes = (IsAuthenticated,)
-    authentication_classes = (JWTAuthentication,)
-    output_user_serializer_class = output.SearchDetailsUserOutputSerializer
-    output_contact_serializer_class = output.ContactOutputSerializer
 
     def get(self, request, id):
-        user = User.objects.get(id=id)
-        if user:
-            is_contact_of_user = user.created_contacts.filter(created_by=request.user).exists()
-            if is_contact_of_user:
-                user.email = None
 
-            output_serializer = self.output_user_serializer_class(user)
-            return Response(output_serializer.data)
-        else:
-            contact = Contact.objects.get(id=id)        
-            output_serializer = self.output_contact_serializer_class(contact)
-            return Response(output_serializer.data)
+        # Try user first
+        try:
+            user = User.objects.get(id=id)
+            data = SearchDetailsUserOutputSerializer(user).data
+            return Response(data, status=200)
+        except User.DoesNotExist:
+            pass
+
+        # Try Contact
+        try:
+            contact = Contact.objects.get(id=id)
+            data = ContactOutputSerializer(contact).data
+            return Response(data, status=200)
+        except Contact.DoesNotExist:
+            return Response(
+                {"error": "Record not found"},
+                status=404
+            )

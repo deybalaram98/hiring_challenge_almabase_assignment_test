@@ -4,7 +4,7 @@ from app.models.contact import Contact
 from app.models.scam import ScamRecord
 
 class SearchOutputSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
+    id = serializers.UUIDField()
     name = serializers.SerializerMethodField()
     is_registered = serializers.SerializerMethodField()
     spammed_by_count = serializers.SerializerMethodField()

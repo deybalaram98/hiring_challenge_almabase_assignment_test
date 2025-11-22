@@ -1,6 +1,6 @@
 from django.urls import path
-from app.api.viewsets.scam import CreateScamRecord
+from app.api.viewsets.scam import ReportSpam
 
 urlpatterns = [
-    path('spam', CreateScamRecord.as_view(), name='scam-create'),
+    path('spam/', ReportSpam.as_view(), name='spam-create'),
 ]
